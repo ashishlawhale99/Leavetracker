@@ -1,0 +1,5 @@
+{
+  "name": "Leave Tracker",
+  "description": "Manage employee leave requests, approvals, balances, and team availability in one simple workspace.",
+  "requestFramePermissions": []
+}
