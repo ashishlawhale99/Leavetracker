@@ -17,6 +17,7 @@ import { ApprovalsView } from './components/ApprovalsView';
 import { BalanceView } from './components/BalanceView';
 import { RequestModal } from './components/RequestModal';
 import { DecisionModal } from './components/DecisionModal';
+import { WorkflowModal } from './components/WorkflowModal';
 
 const VIEW_LABELS: Record<AppView, string> = {
   dashboard: 'Dashboard',
@@ -37,6 +38,7 @@ export function App() {
     request: LeaveRequest;
     decision: LeaveStatus.Approved | LeaveStatus.Rejected;
   } | null>(null);
+  const [workflowRequestId, setWorkflowRequestId] = useState<string | null>(null);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -353,6 +355,7 @@ export function App() {
                   onCancelRequest={(id) => {
                     void handleCancelRequest(id);
                   }}
+                  onViewWorkflow={setWorkflowRequestId}
                 />
               )}
 
@@ -374,6 +377,7 @@ export function App() {
                   getAvailableDays={store.getAvailableDays}
                   getOverlappingTeamRequests={store.getOverlappingTeamRequests}
                   onOpenDecision={(request, decision) => setDecisionTarget({ request, decision })}
+                  onViewWorkflow={setWorkflowRequestId}
                 />
               )}
             </>
@@ -409,6 +413,11 @@ export function App() {
         employeesById={store.employeesById}
         onClose={() => setDecisionTarget(null)}
         onConfirm={handleConfirmDecision}
+      />
+
+      <WorkflowModal
+        requestId={workflowRequestId}
+        onClose={() => setWorkflowRequestId(null)}
       />
 
       {toastMessage && (

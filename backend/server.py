@@ -13,6 +13,7 @@ import urllib.parse
 from typing import Any
 
 import db
+import stepwise_bridge
 
 ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
 DIST_DIR = (ROOT_DIR / "dist").resolve()
@@ -156,11 +157,23 @@ class LeaveTrackerHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"requests": db.list_requests(emp_id, status)})
                 return
 
+            if path == "/api/workflow/status":
+                self._send_json(200, stepwise_bridge.get_runtime_status())
+                return
+
+            workflow_match = re.match(r"^/api/requests/(LR-\d+)/workflow$", path)
+            if workflow_match:
+                req_id = workflow_match.group(1)
+                self._send_json(200, db.get_workflow_trace(req_id))
+                return
+
             if path.startswith("/api/"):
                 self._send_json(404, {"error": "API endpoint not found."})
                 return
 
             self._serve_static(path)
+        except LookupError as exc:
+            self._send_json(404, {"error": str(exc)})
         except Exception:
             self._send_json(500, {"error": "An unexpected server error occurred."})
 
@@ -175,6 +188,8 @@ class LeaveTrackerHandler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(employee_id, str) or not EMPLOYEE_ID_RE.match(employee_id):
                     raise ValueError("Invalid employee identifier.")
                 created = db.create_request(employee_id, leave_type, start_date, end_date, reason)
+                stepwise_bridge.start_leave_workflow(created["id"])
+                created = db.get_request_by_id(created["id"])
                 self._send_json(201, {"request": created})
                 return
 
@@ -186,7 +201,9 @@ class LeaveTrackerHandler(http.server.BaseHTTPRequestHandler):
             cancel_match = re.match(r"^/api/requests/(LR-\d+)/cancel$", path)
             if cancel_match:
                 req_id = cancel_match.group(1)
-                updated = db.cancel_request(req_id)
+                db.cancel_request(req_id)
+                stepwise_bridge.cancel_leave_workflow(req_id)
+                updated = db.get_request_by_id(req_id)
                 self._send_json(200, {"request": updated})
                 return
 
@@ -202,7 +219,8 @@ class LeaveTrackerHandler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("Remark must be a string.")
                 if isinstance(remark, str) and len(remark.strip()) > 500:
                     raise ValueError("Remark must be 500 characters or fewer.")
-                updated = db.review_request(req_id, decision, remark)
+                stepwise_bridge.resume_leave_workflow(req_id, decision, remark)
+                updated = db.get_request_by_id(req_id)
                 self._send_json(200, {"request": updated})
                 return
 
@@ -225,7 +243,9 @@ class LeaveTrackerHandler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("Invalid request ID.")
                 payload = self._read_json_body()
                 leave_type, start_date, end_date, reason = _validate_leave_payload(payload)
-                updated = db.update_request(req_id, leave_type, start_date, end_date, reason)
+                db.update_request(req_id, leave_type, start_date, end_date, reason)
+                stepwise_bridge.refresh_leave_workflow(req_id)
+                updated = db.get_request_by_id(req_id)
                 self._send_json(200, {"request": updated})
                 return
 

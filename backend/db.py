@@ -356,8 +356,22 @@ def init_db() -> None:
                     reviewed_by TEXT,
                     reviewed_at TEXT,
                     manager_remark TEXT,
+                    workflow_job_id TEXT,
+                    workflow_state TEXT NOT NULL DEFAULT 'suspended',
+                    workflow_step TEXT NOT NULL DEFAULT 'manager-approval',
                     FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE,
                     FOREIGN KEY (type) REFERENCES leave_entitlements(type) ON DELETE RESTRICT
+                );
+
+                CREATE TABLE IF NOT EXISTS workflow_steps (
+                    request_id TEXT NOT NULL,
+                    step_name TEXT NOT NULL,
+                    executor TEXT NOT NULL CHECK (executor IN ('script', 'external')),
+                    status TEXT NOT NULL CHECK (status IN ('waiting', 'running', 'suspended', 'completed', 'failed', 'cancelled', 'skipped')),
+                    summary TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (request_id, step_name),
+                    FOREIGN KEY (request_id) REFERENCES leave_requests(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS app_meta (
@@ -366,12 +380,102 @@ def init_db() -> None:
                 );
                 """
             )
+            _migrate_workflow_columns(conn)
             emp_count = conn.execute("SELECT COUNT(*) FROM employees").fetchone()[0]
             if emp_count == 0:
                 _populate_seed(conn)
+            _backfill_workflow_steps(conn)
             conn.commit()
         finally:
             conn.close()
+
+
+def _migrate_workflow_columns(conn: sqlite3.Connection) -> None:
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(leave_requests)").fetchall()}
+    if "workflow_job_id" not in cols:
+        conn.execute("ALTER TABLE leave_requests ADD COLUMN workflow_job_id TEXT")
+    if "workflow_state" not in cols:
+        conn.execute(
+            "ALTER TABLE leave_requests ADD COLUMN workflow_state TEXT NOT NULL DEFAULT 'suspended'"
+        )
+    if "workflow_step" not in cols:
+        conn.execute(
+            "ALTER TABLE leave_requests ADD COLUMN workflow_step TEXT NOT NULL DEFAULT 'manager-approval'"
+        )
+
+
+def _backfill_workflow_steps(conn: sqlite3.Connection) -> None:
+    rows = conn.execute("SELECT * FROM leave_requests").fetchall()
+    for req in rows:
+        count = conn.execute(
+            "SELECT COUNT(*) FROM workflow_steps WHERE request_id = ?",
+            (req["id"],),
+        ).fetchone()[0]
+        if count > 0:
+            continue
+
+        req_id = req["id"]
+        status = req["status"]
+        days = int(req["days"])
+        ts = req["reviewed_at"] or req["submitted_at"]
+        job_id = req["workflow_job_id"] or f"local-{req_id.lower()}"
+        day_label = "day" if days == 1 else "days"
+
+        if status == "Pending":
+            wf_state = "suspended"
+            wf_step = "manager-approval"
+            steps = [
+                (req_id, "validate-balance", "script", "completed", f"Verified {days} {day_label} against available leave balance.", ts),
+                (req_id, "check-overlap", "script", "completed", "Checked team availability across overlapping dates.", ts),
+                (req_id, "manager-approval", "external", "suspended", "Paused at external human gate awaiting manager decision.", ts),
+                (req_id, "apply-decision", "script", "waiting", "Waiting for manager-approval gate output.", ts),
+                (req_id, "record-summary", "script", "waiting", "Waiting for decision to be applied.", ts),
+            ]
+        elif status in ("Approved", "Rejected"):
+            wf_state = "completed"
+            wf_step = "record-summary"
+            remark = f" Remark: {req['manager_remark']}" if req["manager_remark"] else ""
+            reviewer = req["reviewed_by"] or "Manager"
+            apply_msg = (
+                f"Marked {req_id} as Approved and deducted {days} {day_label} from balance."
+                if status == "Approved"
+                else f"Marked {req_id} as Rejected and released pending balance hold."
+            )
+            steps = [
+                (req_id, "validate-balance", "script", "completed", f"Verified {days} {day_label} against available leave balance.", req["submitted_at"]),
+                (req_id, "check-overlap", "script", "completed", "Checked team availability across overlapping dates.", req["submitted_at"]),
+                (req_id, "manager-approval", "external", "completed", f"{reviewer} fulfilled gate with '{status}'.{remark}", ts),
+                (req_id, "apply-decision", "script", "completed", apply_msg, ts),
+                (req_id, "record-summary", "script", "completed", f"Leave request {req_id} finalized as {status}.", ts),
+            ]
+        else:
+            wf_state = "cancelled"
+            wf_step = "manager-approval"
+            steps = [
+                (req_id, "validate-balance", "script", "completed", f"Verified {days} {day_label} against available leave balance.", req["submitted_at"]),
+                (req_id, "check-overlap", "script", "completed", "Checked team availability across overlapping dates.", req["submitted_at"]),
+                (req_id, "manager-approval", "external", "cancelled", "Cancelled by employee before manager review.", ts),
+                (req_id, "apply-decision", "script", "skipped", "Skipped because request was cancelled.", ts),
+                (req_id, "record-summary", "script", "skipped", "Skipped because request was cancelled.", ts),
+            ]
+
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO workflow_steps (
+                request_id, step_name, executor, status, summary, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            steps,
+        )
+        conn.execute(
+            """
+            UPDATE leave_requests
+            SET workflow_job_id = ?, workflow_state = ?, workflow_step = ?
+            WHERE id = ?
+            """,
+            (job_id, wf_state, wf_step, req_id),
+        )
 
 
 def _populate_seed(conn: sqlite3.Connection) -> None:
@@ -409,11 +513,13 @@ def reset_db() -> None:
     with _WRITE_LOCK:
         conn = get_connection()
         try:
+            conn.execute("DELETE FROM workflow_steps")
             conn.execute("DELETE FROM leave_requests")
             conn.execute("DELETE FROM leave_entitlements")
             conn.execute("DELETE FROM employees")
             conn.execute("DELETE FROM app_meta")
             _populate_seed(conn)
+            _backfill_workflow_steps(conn)
             conn.commit()
         finally:
             conn.close()
@@ -457,6 +563,13 @@ def _row_to_request(row: sqlite3.Row) -> dict[str, Any]:
         item["reviewedAt"] = row["reviewed_at"]
     if row["manager_remark"] is not None:
         item["managerRemark"] = row["manager_remark"]
+    keys = row.keys()
+    if "workflow_job_id" in keys and row["workflow_job_id"] is not None:
+        item["workflowJobId"] = row["workflow_job_id"]
+    if "workflow_state" in keys and row["workflow_state"] is not None:
+        item["workflowState"] = row["workflow_state"]
+    if "workflow_step" in keys and row["workflow_step"] is not None:
+        item["workflowStep"] = row["workflow_step"]
     return item
 
 
@@ -551,6 +664,157 @@ def _available_days_for(
 
     reserved = int(row["reserved"]) if row else 0
     return max(0, allowance - reserved)
+
+
+def get_available_days_conn(
+    conn: sqlite3.Connection,
+    employee_id: str,
+    leave_type: str,
+    exclude_request_id: str | None = None,
+) -> int:
+    return _available_days_for(conn, employee_id, leave_type, exclude_request_id)
+
+
+def get_request_by_id(req_id: str) -> dict[str, Any]:
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM leave_requests WHERE id = ?", (req_id,)).fetchone()
+        if row is None:
+            raise LookupError("Leave request not found.")
+        return _row_to_request(row)
+    finally:
+        conn.close()
+
+
+def save_workflow_step(
+    req_id: str,
+    step_name: str,
+    executor: str,
+    status: str,
+    summary: str,
+) -> None:
+    updated_at = dt.datetime.now(dt.timezone.utc).isoformat()
+    with _WRITE_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO workflow_steps (
+                    request_id, step_name, executor, status, summary, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (req_id, step_name, executor, status, summary, updated_at),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def update_workflow_meta(
+    req_id: str,
+    job_id: str,
+    state: str,
+    current_step: str,
+) -> None:
+    with _WRITE_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE leave_requests
+                SET workflow_job_id = ?, workflow_state = ?, workflow_step = ?
+                WHERE id = ?
+                """,
+                (job_id, state, current_step, req_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def update_workflow_step_only(req_id: str, state: str, current_step: str) -> None:
+    with _WRITE_LOCK:
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE leave_requests
+                SET workflow_state = ?, workflow_step = ?
+                WHERE id = ?
+                """,
+                (state, current_step, req_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_workflow_meta(req_id: str) -> dict[str, Any]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT workflow_job_id, workflow_state, workflow_step FROM leave_requests WHERE id = ?",
+            (req_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("Leave request not found.")
+        return {
+            "workflowJobId": row["workflow_job_id"],
+            "workflowState": row["workflow_state"],
+            "workflowStep": row["workflow_step"],
+        }
+    finally:
+        conn.close()
+
+
+_STEP_ORDER = (
+    "validate-balance",
+    "check-overlap",
+    "manager-approval",
+    "apply-decision",
+    "record-summary",
+)
+
+
+def get_workflow_trace(req_id: str) -> dict[str, Any]:
+    conn = get_connection()
+    try:
+        req = conn.execute(
+            "SELECT id, workflow_job_id, workflow_state, workflow_step FROM leave_requests WHERE id = ?",
+            (req_id,),
+        ).fetchone()
+        if req is None:
+            raise LookupError("Leave request not found.")
+        rows = conn.execute(
+            "SELECT * FROM workflow_steps WHERE request_id = ?",
+            (req_id,),
+        ).fetchall()
+        order_index = {name: idx for idx, name in enumerate(_STEP_ORDER)}
+        steps = sorted(
+            [
+                {
+                    "stepName": r["step_name"],
+                    "executor": r["executor"],
+                    "status": r["status"],
+                    "summary": r["summary"],
+                    "updatedAt": r["updated_at"],
+                }
+                for r in rows
+            ],
+            key=lambda item: order_index.get(item["stepName"], 99),
+        )
+        return {
+            "requestId": req["id"],
+            "flowName": "leave-approval",
+            "flowFile": "flows/leave-approval.flow.yaml",
+            "jobId": req["workflow_job_id"],
+            "state": req["workflow_state"],
+            "currentStep": req["workflow_step"],
+            "steps": steps,
+        }
+    finally:
+        conn.close()
 
 
 def create_request(

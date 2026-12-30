@@ -1,0 +1,41 @@
+name: verify-and-release
+description: Run TypeScript lint, Python SQLite smoke checks, Vite production build, and pause for human release sign-off.
+
+steps:
+  typecheck:
+    executor: script
+    run: npm run lint
+    outputs:
+      - exit_code
+
+  backend-smoke-test:
+    executor: script
+    run: python3 -m py_compile backend/db.py backend/server.py backend/stepwise_tasks.py backend/stepwise_bridge.py
+    inputs:
+      typecheck_ok: typecheck.exit_code
+    outputs:
+      - exit_code
+
+  build-frontend:
+    executor: script
+    run: npm run build
+    inputs:
+      backend_ok: backend-smoke-test.exit_code
+    outputs:
+      - exit_code
+
+  release-approval:
+    executor: external
+    prompt: |
+      TypeScript lint, Python syntax checks, and Vite build completed.
+      Approve releasing this build to GitHub?
+    outputs:
+      - approved
+      - note
+    exits:
+      - name: ship
+        when: "outputs.approved == true"
+        action: advance
+      - name: abort
+        when: "outputs.approved != true"
+        action: advance

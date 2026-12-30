@@ -9,6 +9,7 @@ interface RequestsViewProps {
   onOpenNewRequest: () => void;
   onEditRequest: (request: LeaveRequest) => void;
   onCancelRequest: (id: string) => void;
+  onViewWorkflow: (requestId: string) => void;
 }
 
 const FILTER_OPTIONS: Array<'All' | LeaveStatus> = [
@@ -24,6 +25,7 @@ export function RequestsView({
   onOpenNewRequest,
   onEditRequest,
   onCancelRequest,
+  onViewWorkflow,
 }: RequestsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'All' | LeaveStatus>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -216,6 +218,13 @@ export function RequestsView({
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
+                              onClick={() => onViewWorkflow(req.id)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-teal-700 rounded-md hover:bg-teal-50 transition-colors cursor-pointer"
+                            >
+                              Workflow
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => onEditRequest(req)}
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
                             >
@@ -233,9 +242,13 @@ export function RequestsView({
                           </div>
                         )
                       ) : (
-                        <span className="text-xs text-slate-400">
-                          {req.reviewedBy ? `By ${req.reviewedBy}` : '—'}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onViewWorkflow(req.id)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-teal-700 rounded-md hover:bg-teal-50 transition-colors cursor-pointer"
+                        >
+                          Workflow
+                        </button>
                       )}
                     </td>
                   </tr>

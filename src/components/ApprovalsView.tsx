@@ -14,6 +14,7 @@ interface ApprovalsViewProps {
     excludeId?: string,
   ) => LeaveRequest[];
   onOpenDecision: (request: LeaveRequest, decision: LeaveStatus.Approved | LeaveStatus.Rejected) => void;
+  onViewWorkflow: (requestId: string) => void;
 }
 
 type QueueTab = 'pending' | 'reviewed' | 'all';
@@ -25,6 +26,7 @@ export function ApprovalsView({
   getAvailableDays,
   getOverlappingTeamRequests,
   onOpenDecision,
+  onViewWorkflow,
 }: ApprovalsViewProps) {
   const [tab, setTab] = useState<QueueTab>('pending');
 
@@ -206,24 +208,33 @@ export function ApprovalsView({
                   )}
                 </div>
 
-                {req.status === LeaveStatus.Pending && (
-                  <div className="flex items-center gap-2.5 shrink-0 lg:pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenDecision(req, LeaveStatus.Approved)}
-                      className="px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onOpenDecision(req, LeaveStatus.Rejected)}
-                      className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                )}
+                <div className="flex items-center gap-2.5 shrink-0 lg:pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onViewWorkflow(req.id)}
+                    className="px-3 py-2 text-sm font-medium text-teal-700 rounded-lg hover:bg-teal-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Workflow
+                  </button>
+                  {req.status === LeaveStatus.Pending && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onOpenDecision(req, LeaveStatus.Approved)}
+                        className="px-4 py-2 text-sm font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenDecision(req, LeaveStatus.Rejected)}
+                        className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             );
           })}

@@ -1,0 +1,73 @@
+name: leave-approval
+description: Validate leave balance, check team overlaps, pause for manager approval, apply decision in SQLite, and record summary.
+
+inputs:
+  request_id:
+    description: Leave request identifier (for example LR-1052)
+
+steps:
+  validate-balance:
+    executor: script
+    run: python3 backend/stepwise_tasks.py validate --request-id $request_id
+    inputs:
+      request_id: $job.request_id
+    outputs:
+      - valid
+      - days
+      - available_before
+      - remaining_after
+      - summary
+
+  check-overlap:
+    executor: script
+    run: python3 backend/stepwise_tasks.py overlap --request-id $request_id
+    inputs:
+      request_id: $job.request_id
+      valid: validate-balance.valid
+    outputs:
+      - overlap_count
+      - overlaps
+      - summary
+
+  manager-approval:
+    executor: external
+    prompt: |
+      Review leave request $request_id ($days working days).
+      Remaining balance after approval: $remaining_after days.
+      Team overlaps: $overlap_summary
+    inputs:
+      request_id: $job.request_id
+      days: validate-balance.days
+      remaining_after: validate-balance.remaining_after
+      overlap_summary: check-overlap.summary
+    outputs:
+      - decision
+      - remark
+    exits:
+      - name: approved
+        when: "outputs.decision == 'Approved'"
+        action: advance
+      - name: rejected
+        when: "outputs.decision == 'Rejected'"
+        action: advance
+
+  apply-decision:
+    executor: script
+    run: python3 backend/stepwise_tasks.py apply --request-id $request_id --decision $decision --remark $remark
+    inputs:
+      request_id: $job.request_id
+      decision: manager-approval.decision
+      remark: manager-approval.remark
+    outputs:
+      - status
+      - summary
+
+  record-summary:
+    executor: script
+    run: python3 backend/stepwise_tasks.py summary --request-id $request_id
+    inputs:
+      request_id: $job.request_id
+      status: apply-decision.status
+    outputs:
+      - message
+      - summary

@@ -52,23 +52,51 @@ No third-party Python packages are required (`requirements.txt` uses Python's bu
 | `POST` | `/api/requests` | Validates dates/balance and creates a new `Pending` request |
 | `PUT` | `/api/requests/:id` | Updates a `Pending` request with server-side re-validation |
 | `POST` | `/api/requests/:id/cancel` | Cancels a `Pending` request and releases its balance hold |
-| `POST` | `/api/requests/:id/review` | Approves or rejects a `Pending` request with manager remarks |
+| `POST` | `/api/requests/:id/review` | Fulfills the Stepwise `manager-approval` gate and updates SQLite |
+| `GET` | `/api/requests/:id/workflow` | Returns the persisted Stepwise workflow steps for a leave request |
+| `GET` | `/api/workflow/status` | Reports whether the `stepwise` CLI binary or embedded runner is active |
 | `POST` | `/api/reset` | Resets SQLite database tables to initial sample records |
+
+## Stepwise Integration
+
+This project includes declarative **Stepwise** (`.flow.yaml`) workflows and a Python bridge:
+
+- **`flows/leave-approval.flow.yaml`**: Runs `validate-balance` → `check-overlap` → pauses at the `manager-approval` (`executor: external`) human gate → `apply-decision` → `record-summary`.
+- **`flows/verify-and-release.flow.yaml`**: Repo verification pipeline (`npm run lint` → Python syntax checks → `npm run build` → human release approval gate).
+- **`backend/stepwise_tasks.py`**: CLI script called by Stepwise `executor: script` steps (`validate`, `overlap`, `apply`, `summary`) with strict JSON stdout output.
+- **`backend/stepwise_bridge.py`**: Automatically invokes the local `stepwise` CLI (`run` / `fulfill`) when installed on `PATH`, and falls back seamlessly to running the exact same Python step handlers in-process and recording every step in SQLite (`workflow_steps`).
+
+### Running Flows Locally with Stepwise CLI
+```bash
+# Run the leave approval flow directly
+stepwise run flows/leave-approval.flow.yaml --input request_id=LR-1044
+
+# Fulfill the paused manager-approval gate
+stepwise fulfill <job-id> '{"decision": "Approved", "remark": "Coverage confirmed"}'
+
+# Run the verification & release pipeline
+stepwise run flows/verify-and-release.flow.yaml
+```
 
 ## Project Structure
 
 ```text
+flows/
+  leave-approval.flow.yaml      # Stepwise leave approval DAG with human gate
+  verify-and-release.flow.yaml  # Stepwise build & release verification DAG
 backend/
-  db.py            # SQLite schema, seeding, and parameterized queries
-  server.py        # Python HTTP REST API and static dist/ server
+  db.py                         # SQLite schema, migrations, seeding, and workflow queries
+  server.py                     # Python HTTP REST API and static dist/ server
+  stepwise_tasks.py             # JSON CLI executor invoked by Stepwise steps
+  stepwise_bridge.py            # Stepwise CLI integration with embedded Python fallback
 scripts/
-  dev.mjs          # Starts Python API (127.0.0.1:3001) + Vite dev server (0.0.0.0:3000)
+  dev.mjs                       # Starts Python API (127.0.0.1:3001) + Vite dev server (0.0.0.0:3000)
 src/
-  api/leaveApi.ts  # Typed fetch client for /api/*
-  components/      # Dashboard, Requests, Approvals, Balance, Calendar, and Modals
-  hooks/           # useLeaveStore state hook backed by the Python API
-  types/           # Shared TypeScript interfaces and enums
-  utils/           # Working-day calculation and date formatting helpers
+  api/leaveApi.ts               # Typed fetch client for /api/*
+  components/                   # Dashboard, Requests, Approvals, Balance, Calendar, and Modals
+  hooks/                        # useLeaveStore state hook backed by the Python API
+  types/                        # Shared TypeScript interfaces and enums
+  utils/                        # Working-day calculation and date formatting helpers
 ```
 
 ## Running Locally

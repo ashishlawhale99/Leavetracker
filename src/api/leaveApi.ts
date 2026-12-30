@@ -1,4 +1,11 @@
-import { Employee, LeaveEntitlement, LeaveFormInput, LeaveRequest, LeaveStatus } from '../types/leave';
+import {
+  Employee,
+  LeaveEntitlement,
+  LeaveFormInput,
+  LeaveRequest,
+  LeaveStatus,
+  WorkflowTrace,
+} from '../types/leave';
 
 export interface BootstrapPayload {
   employees: Employee[];
@@ -35,6 +42,13 @@ export async function fetchBootstrap(): Promise<BootstrapPayload> {
     headers: { Accept: 'application/json' },
   });
   return parseResponse<BootstrapPayload>(res);
+}
+
+export async function fetchWorkflowTrace(requestId: string): Promise<WorkflowTrace> {
+  const res = await fetch(`/api/requests/${encodeURIComponent(requestId)}/workflow`, {
+    headers: { Accept: 'application/json' },
+  });
+  return parseResponse<WorkflowTrace>(res);
 }
 
 export async function createLeaveRequest(

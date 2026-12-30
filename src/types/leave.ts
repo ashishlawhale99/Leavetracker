@@ -48,6 +48,27 @@ export interface LeaveRequest {
   reviewedBy?: string;
   reviewedAt?: string; // ISO string
   managerRemark?: string;
+  workflowJobId?: string;
+  workflowState?: 'running' | 'suspended' | 'completed' | 'cancelled' | 'failed';
+  workflowStep?: string;
+}
+
+export interface WorkflowStep {
+  stepName: string;
+  executor: 'script' | 'external';
+  status: 'waiting' | 'running' | 'suspended' | 'completed' | 'failed' | 'cancelled' | 'skipped';
+  summary: string;
+  updatedAt: string;
+}
+
+export interface WorkflowTrace {
+  requestId: string;
+  flowName: string;
+  flowFile: string;
+  jobId: string | null;
+  state: string;
+  currentStep: string;
+  steps: WorkflowStep[];
 }
 
 export interface BalanceBreakdown {
